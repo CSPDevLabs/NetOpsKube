@@ -561,9 +561,24 @@ flux-bootstrap: check-tools gitea-create-admin gitea-create-flux-repo gitea-add-
 	  --verbose  
 
 .PHONY: set-proxy-env
-set-proxy-env: ## Apply HTTP/HTTPS proxy environment variables to configured deployments
-	@echo "--> PROXY: Applying proxy env to deployments"
-	@for item in $(PROXY_DEPLOYMENTS); do \
+set-proxy-env: ## Apply proxy env to all deployments or a specific namespace:deployment
+	@if [ -z "$(HTTP_PROXY)" ] || [ -z "$(HTTPS_PROXY)" ]; then \
+		echo "--> ERROR: Proxy settings are missing."; \
+		echo "--> Please configure both HTTP_PROXY and HTTPS_PROXY."; \
+		exit 1; \
+	fi; \
+	\
+	echo "--> PROXY: Applying HTTP/HTTPS proxy environment variables"; \
+	\
+	if [ -n "$(TARGET_DEPLOYMENT)" ]; then \
+		DEPLOYMENTS="$(TARGET_DEPLOYMENT)"; \
+		echo "--> Targeted mode: $(TARGET_DEPLOYMENT)"; \
+	else \
+		DEPLOYMENTS="$(PROXY_DEPLOYMENTS)"; \
+		echo "--> Bulk mode: Processing configured deployments"; \
+	fi; \
+	\
+	for item in $$DEPLOYMENTS; do \
 		NS=$$(echo $$item | cut -d: -f1); \
 		DEP=$$(echo $$item | cut -d: -f2); \
 		\
@@ -590,19 +605,41 @@ set-proxy-env: ## Apply HTTP/HTTPS proxy environment variables to configured dep
 	done
 
 
+
+
+
 .PHONY: unset-proxy-env
-unset-proxy-env: ## Remove HTTP/HTTPS proxy environment variables from configured deployments
-	@echo "--> PROXY: Removing proxy env from deployments"
-	@for item in $(PROXY_DEPLOYMENTS); do \
+unset-proxy-env: ## Remove proxy env from all deployments or a specific namespace:deployment
+	@echo "--> PROXY: Removing HTTP/HTTPS proxy environment variables"
+
+	@if [ -n "$(TARGET_DEPLOYMENT)" ]; then \
+		DEPLOYMENTS="$(TARGET_DEPLOYMENT)"; \
+		echo "--> Targeted mode: $(TARGET_DEPLOYMENT)"; \
+	else \
+		DEPLOYMENTS="$(PROXY_DEPLOYMENTS)"; \
+		echo "--> Bulk mode: Processing configured deployments"; \
+	fi; \
+	\
+	for item in $$DEPLOYMENTS; do \
 		NS=$$(echo $$item | cut -d: -f1); \
 		DEP=$$(echo $$item | cut -d: -f2); \
+		\
+		if ! $(KUBECTL) get deployment $$DEP -n $$NS >/dev/null 2>&1; then \
+			echo "--> Skipping $$DEP (not found in namespace $$NS)"; \
+			continue; \
+		fi; \
+		\
 		echo "Cleaning $$DEP in namespace $$NS"; \
 		$(KUBECTL) set env deployment $$DEP \
 			HTTP_PROXY- HTTPS_PROXY- NO_PROXY- \
 			http_proxy- https_proxy- no_proxy- \
 			-n $$NS; \
+		\
 		echo "Rolling out restart for $$DEP"; \
 		$(KUBECTL) rollout restart deployment $$DEP -n $$NS; \
+		\
+		echo "--> Waiting for rollout to complete"; \
+		$(KUBECTL) rollout status deployment $$DEP -n $$NS --timeout=120s; \
 	done
 
 
