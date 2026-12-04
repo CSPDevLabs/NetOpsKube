@@ -19,6 +19,8 @@ FLUX_CGNAT_REPO ?= nok-cgnat-resources
 FLUX_CGNAT_SECRET ?= nok-cgnat-auth
 CGNAT_MANIFESTS_DIR := $(NOK_CLABS_DIR)/nok-cgnat/nok-manifests
 CGNAT_REPO_URL = ssh://git@$(GITEA_SSH_HOST)/$(GITEA_ADMIN_USER)/$(FLUX_CGNAT_REPO).git
+CGNAT_SRSIM_IMAGE := registry.srlinux.dev/pub/nokia_srsim:26.7.R1
+CGNAT_SRSIM_LICENSE := $(NOK_CLABS_DIR)/nok-cgnat/srsim-lic-26.7.txt
 
 .PHONY: try-nok-cgnat
 try-nok-cgnat: install-cgnat-pkg gitops-cgnat-kustomization portal-enable-cgnat annotate-auth-ingress-cgnat annotate-auth-ingress-gitea ## Deploy the CG-NAT solution
@@ -29,6 +31,8 @@ gitops-cgnat-kustomization: gitea-create-cgnat-repo gitea-create-grafana-dashboa
 
 .PHONY: deploy-clab-cgnat
 deploy-clab-cgnat: NOK_CLAB=nok-cgnat
+deploy-clab-cgnat: SRLINUX_IMAGE=$(CGNAT_SRSIM_IMAGE)
+deploy-clab-cgnat: SRSIM_LICENSE_FILE=$(CGNAT_SRSIM_LICENSE)
 deploy-clab-cgnat: check-tools git-clone-clab check-clab-prerequisites ## Deploys the Containerlab CG-NAT topology
 	@echo "--> CLAB: Deploying CG-NAT topology from $(NOK_CLABS_DIR)/nok-cgnat"
 	@if [ -d "$(NOK_CLABS_DIR)/nok-cgnat" ]; then \
@@ -37,6 +41,24 @@ deploy-clab-cgnat: check-tools git-clone-clab check-clab-prerequisites ## Deploy
 		echo "Error: $(NOK_CLABS_DIR)/nok-cgnat directory not found. Please ensure the nok-clabs repository is cloned and contains the nok-cgnat subdirectory." ;\
 		exit 1 ;\
 	fi
+	@$(BASE)/scripts/cgnat-post-deploy.sh
+
+redeploy-clab-cgnat: NOK_CLAB=nok-cgnat
+redeploy-clab-cgnat: SRLINUX_IMAGE=$(CGNAT_SRSIM_IMAGE)
+redeploy-clab-cgnat: SRSIM_LICENSE_FILE=$(CGNAT_SRSIM_LICENSE)
+redeploy-clab-cgnat: check-tools git-clone-clab check-clab-prerequisites ## Reconfigures an existing CG-NAT lab (e.g. add esa-stub)
+	@echo "--> CLAB: Reconfiguring CG-NAT topology from $(NOK_CLABS_DIR)/nok-cgnat (--reconfigure; BNG lab untouched)"
+	@if [ -d "$(NOK_CLABS_DIR)/nok-cgnat" ]; then \
+		cd $(NOK_CLABS_DIR)/nok-cgnat && $(CLAB) deploy --reconfigure -t topo.yaml ;\
+	else \
+		echo "Error: $(NOK_CLABS_DIR)/nok-cgnat directory not found. Please ensure the nok-clabs repository is cloned and contains the nok-cgnat subdirectory." ;\
+		exit 1 ;\
+	fi
+	@$(BASE)/scripts/cgnat-post-deploy.sh
+
+.PHONY: cgnat-post-deploy
+cgnat-post-deploy: ## Attach KinD to CG-NAT mgmt, wait for gRPC, restart gNMIc
+	@$(BASE)/scripts/cgnat-post-deploy.sh
 
 .PHONY: destroy-clab-cgnat
 destroy-clab-cgnat: check-tools git-clone-clab ## Destroys the Containerlab CG-NAT topology and cleans up
