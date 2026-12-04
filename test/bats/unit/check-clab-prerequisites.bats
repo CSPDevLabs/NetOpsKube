@@ -2,6 +2,20 @@
 
 load '../../helpers/common.bash'
 
+@test "CGNAT deploy targets use matching SR-SIM 26.7 image and license defaults" {
+  run make -C "$NETOPSKUBE_ROOT" -n deploy-clab-cgnat
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"registry.srlinux.dev/pub/nokia_srsim:26.7.R1"* ]]
+  [[ "$output" == *"srsim-lic-26.7.txt"* ]]
+  [[ "$output" != *"srsim-lic-25.txt"* ]]
+
+  run make -C "$NETOPSKUBE_ROOT" -n redeploy-clab-cgnat
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"registry.srlinux.dev/pub/nokia_srsim:26.7.R1"* ]]
+  [[ "$output" == *"srsim-lic-26.7.txt"* ]]
+  [[ "$output" != *"srsim-lic-25.txt"* ]]
+}
+
 @test "check-clab-prerequisites passes when image and license exist" {
   mock_docker_with_image
   local tmpdir="${BATS_TEST_TMPDIR:-${TMPDIR:-/tmp}/bats-$$}"
