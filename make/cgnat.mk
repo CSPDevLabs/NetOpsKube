@@ -23,7 +23,7 @@ CGNAT_SRSIM_IMAGE := registry.srlinux.dev/pub/nokia_srsim:26.7.R1
 CGNAT_SRSIM_LICENSE := $(NOK_CLABS_DIR)/nok-cgnat/srsim-lic-26.7.txt
 
 .PHONY: try-nok-cgnat
-try-nok-cgnat: install-cgnat-pkg gitops-cgnat-kustomization portal-enable-cgnat annotate-auth-ingress-cgnat annotate-auth-ingress-gitea ## Deploy the CG-NAT solution
+try-nok-cgnat: install-cgnat-pkg gitops-cgnat-kustomization portal-enable-cgnat annotate-auth-ingress-cgnat annotate-portal-gitea-ingress-base ## Deploy the CG-NAT solution
 
 .PHONY: gitops-cgnat-kustomization
 gitops-cgnat-kustomization: gitea-create-cgnat-repo gitea-create-grafana-dashboards-repo flux-create-cgnat-secret push-cgnat-manifests push-cgnat-grafana-dashboards flux-create-cgnat-source create-cgnat-kustomizations ## Synchronize CG-NAT manifests with Flux

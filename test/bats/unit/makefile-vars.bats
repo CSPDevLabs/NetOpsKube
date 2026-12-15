@@ -54,6 +54,17 @@ load '../../helpers/common.bash'
   [[ "$output" != *"--wait"* ]]
 }
 
+# bats test_tags=req:RCP-01
+@test "CG-NAT try target uses an existing Gitea auth annotation target" {
+  run make -C "$NETOPSKUBE_ROOT" -n try-nok-cgnat KEYCLOAK_ENABLED=NO
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"No rule to make target 'annotate-auth-ingress-gitea'"* ]]
+  run grep -F "annotate-portal-gitea-ingress-base" "$NETOPSKUBE_ROOT/make/cgnat.mk"
+  [ "$status" -eq 0 ]
+  run grep -F "annotate-auth-ingress-gitea" "$NETOPSKUBE_ROOT/make/cgnat.mk"
+  [ "$status" -ne 0 ]
+}
+
 # bats test_tags=req:TOOL-01
 @test "check-tools includes the pinned Bats executable" {
   [ "$(make_var BATS_VERSION)" = "1.11.1" ]
