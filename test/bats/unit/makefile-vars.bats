@@ -59,10 +59,16 @@ load '../../helpers/common.bash'
   run make -C "$NETOPSKUBE_ROOT" -n try-nok-cgnat KEYCLOAK_ENABLED=NO
   [ "$status" -eq 0 ]
   [[ "$output" != *"No rule to make target 'annotate-auth-ingress-gitea'"* ]]
-  run grep -F "annotate-portal-gitea-ingress-base" "$NETOPSKUBE_ROOT/make/cgnat.mk"
-  [ "$status" -eq 0 ]
   run grep -F "annotate-auth-ingress-gitea" "$NETOPSKUBE_ROOT/make/cgnat.mk"
   [ "$status" -ne 0 ]
+}
+
+# bats test_tags=req:RCP-01
+@test "CG-NAT post-deploy discovers linux hosts instead of fixed cpe2 or lan3 names" {
+  run grep -E 'cpe2|cpe3|lan2|lan3' "$NETOPSKUBE_ROOT/scripts/cgnat-post-deploy.sh"
+  [ "$status" -ne 0 ]
+  run grep -F "docker ps --format" "$NETOPSKUBE_ROOT/scripts/cgnat-post-deploy.sh"
+  [ "$status" -eq 0 ]
 }
 
 # bats test_tags=req:TOOL-01

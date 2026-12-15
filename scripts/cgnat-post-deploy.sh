@@ -490,15 +490,14 @@ verify_prometheus() {
 
 rerun_hosts() {
   local c
-  for c in clab-sros-cgnat-inet clab-sros-cgnat-lan1 clab-sros-cgnat-lan2 clab-sros-cgnat-lan3; do
+  while IFS= read -r c; do
     docker exec "$c" pkill -x iperf3 >/dev/null 2>&1 || true
-  done
-  for c in clab-sros-cgnat-inet clab-sros-cgnat-cpe1 clab-sros-cgnat-cpe2 clab-sros-cgnat-cpe3 \
-           clab-sros-cgnat-lan1 clab-sros-cgnat-lan2 clab-sros-cgnat-lan3; do
+  done < <(docker ps --format '{{.Names}}' | grep -E '^clab-sros-cgnat-(inet|lan)')
+  while IFS= read -r c; do
     if docker inspect "$c" >/dev/null 2>&1; then
       docker exec "$c" sh /startup.sh >/dev/null 2>&1 || true
     fi
-  done
+  done < <(docker ps --format '{{.Names}}' | grep -E '^clab-sros-cgnat-(inet|cpe|lan)')
   log "re-ran linux host startup scripts (CPE/LAN after NAT is up)"
 }
 
