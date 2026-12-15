@@ -40,12 +40,16 @@ IPFIX_POSTGRES_READY_TIMEOUT ?= 180s
 IPFIX_JOB_TIMEOUT ?= 180s
 IPFIX_DEPLOYMENT_TIMEOUT ?= 300s
 
+KAFKA_CONSUMER_ASSIGNMENT_RETRIES ?= 30
+KAFKA_CONSUMER_ASSIGNMENT_INTERVAL ?= 5
+
 # Kafka KRaft configuration
 IPFIX_KAFKA_CONFIGMAP ?= kafka-config
 IPFIX_KAFKA_CONTROLLER_STATEFULSET ?= kafka-controller
 IPFIX_KAFKA_BROKER_STATEFULSET ?= kafka-broker
 IPFIX_KAFKA_SERVICE ?= kafka
 
+# PostgreSQL
 IPFIX_POSTGRES_SECRET ?= ipfix-postgres-secret
 IPFIX_POSTGRES_HEADLESS_SERVICE ?= ipfix-postgres-headless
 IPFIX_POSTGRES_STATEFULSET ?= ipfix-postgres
@@ -145,7 +149,8 @@ check-ipfix-prerequisites: ## Validate generated IPFIX manifests, tools and Kube
 		"$(IPFIX_GOFLOW_METRICS_SERVICEMONITOR_MANIFEST)" \
 		"$(IPFIX_DIR)/consumer/deployment.yaml" \
 		"$(IPFIX_KEDA_SCALEDOBJECT_MANIFEST)" \
-		"$(IPFIX_KEDA_SERVICEMONITOR_MANIFEST)"; do \
+		"$(IPFIX_KEDA_SERVICEMONITOR_MANIFEST)" \
+		"$(IPFIX_DIR)/grafana/ipfix-pipeline-monitoring-grafanadashboard.yaml"; do \
 		if [ ! -f "$$file" ]; then \
 			echo "[ERROR] Required manifest not found: $$file" >&2; \
 			exit 1; \
@@ -235,7 +240,6 @@ configure-ipfix-keda: ## Apply IPFIX KEDA ScaledObject and ServiceMonitor
 	$(KUBECTL) apply -f "$(IPFIX_KEDA_SERVICEMONITOR_MANIFEST)"; \
 	echo "--> IPFIX: KEDA configuration completed"
 
-
 # ----------------------------------------------------------------------------
 # Optional Containerlab source-NAT exemption
 # ----------------------------------------------------------------------------
@@ -324,7 +328,6 @@ configure-ipfix-containerlab-nat: ## Ensure the Containerlab IPFIX NAT exemption
 			-j ACCEPT; \
 		echo "[SUCCESS] Containerlab NAT exemption inserted at POSTROUTING position 1."; \
 	fi
-
 
 # ----------------------------------------------------------------------------
 # Main Deployment
@@ -425,62 +428,6 @@ deploy-ipfix: ## Deploy one explicitly requested IPFIX cluster
 	echo "--> IPFIX: Service: $$service_name"; \
 	echo "--> IPFIX: Metrics Service: $$metrics_service_name"; \
 	echo "--> IPFIX: Kafka topic Job: $$topic_job_name"; \
-	deployment_exists=0; \
-	service_exists=0; \
-	metrics_service_exists=0; \
-	topic_job_exists=0; \
-	postgres_exporter_secret_exists=0; \
-	postgres_exporter_deployment_exists=0; \
-	postgres_exporter_service_exists=0; \
-	$(KUBECTL) get deployment "$$deployment_name" \
-		-n "$(IPFIX_NAMESPACE)" >/dev/null 2>&1 && deployment_exists=1 || true; \
-	$(KUBECTL) get service "$$service_name" \
-		-n "$(IPFIX_NAMESPACE)" >/dev/null 2>&1 && service_exists=1 || true; \
-	$(KUBECTL) get service "$$metrics_service_name" \
-		-n "$(IPFIX_NAMESPACE)" >/dev/null 2>&1 && metrics_service_exists=1 || true; \
-	$(KUBECTL) get secret "$(IPFIX_POSTGRES_EXPORTER_SECRET)" \
-		-n "$(IPFIX_NAMESPACE)" >/dev/null 2>&1 && postgres_exporter_secret_exists=1 || true; \
-	$(KUBECTL) get deployment "$(IPFIX_POSTGRES_EXPORTER_DEPLOYMENT)" \
-		-n "$(IPFIX_NAMESPACE)" >/dev/null 2>&1 && postgres_exporter_deployment_exists=1 || true; \
-	$(KUBECTL) get service "$(IPFIX_POSTGRES_EXPORTER_SERVICE)" \
-		-n "$(IPFIX_NAMESPACE)" >/dev/null 2>&1 && postgres_exporter_service_exists=1 || true; \
-	$(KUBECTL) get job "$$topic_job_name" \
-		-n "$(IPFIX_NAMESPACE)" >/dev/null 2>&1 && topic_job_exists=1 || true; \
-	if [ "$$deployment_exists" -eq 1 ] && \
-	   [ "$$service_exists" -eq 1 ] && \
-	   [ "$$metrics_service_exists" -eq 1 ] && \
-	   [ "$$topic_job_exists" -eq 1 ] && \
-	   [ "$$postgres_exporter_secret_exists" -eq 1 ] && \
-	   [ "$$postgres_exporter_deployment_exists" -eq 1 ] && \
-	   [ "$$postgres_exporter_service_exists" -eq 1 ]; then \
-		echo ""; \
-		echo "============================================================"; \
-		echo " IPFIX: Cluster already deployed"; \
-		echo " Cluster ID: $$cluster_id"; \
-		echo "============================================================"; \
-		echo "[INFO] GoFlow2 Deployment already exists."; \
-		echo "[INFO] GoFlow2 Service already exists."; \
-		echo "[INFO] GoFlow2 metrics Service already exists."; \
-		echo "[INFO] Kafka topic initialization Job already exists."; \
-		echo "[INFO] PostgreSQL exporter resources already exist."; \
-		if [ -n "$(HTTP_PROXY)" ] && [ -n "$(HTTPS_PROXY)" ]; then \
-			echo "--> IPFIX: Applying proxy settings to PostgreSQL exporter"; \
-			$(MAKE) set-proxy-env \
-				TARGET_DEPLOYMENT="$(IPFIX_NAMESPACE):$(IPFIX_POSTGRES_EXPORTER_DEPLOYMENT)"; \
-		else \
-			echo "[INFO] Proxy settings missing. Skipping proxy configuration."; \
-		fi; \
-		$(KUBECTL) rollout status deployment/"$(IPFIX_POSTGRES_EXPORTER_DEPLOYMENT)" \
-			-n "$(IPFIX_NAMESPACE)" --timeout="$(IPFIX_DEPLOYMENT_TIMEOUT)"; \
-		$(MAKE) configure-ipfix-keda; \
-		$(KUBECTL) apply -f "$(IPFIX_POSTGRES_EXPORTER_SERVICEMONITOR_MANIFEST)"; \
-		$(KUBECTL) apply -f "$(IPFIX_GOFLOW_METRICS_SERVICEMONITOR_MANIFEST)"; \
-		echo "[INFO] Existing IPFIX workloads were not redeployed."; \
-		exit 0; \
-	fi; \
-	echo ""; \
-	echo "--> IPFIX: Cluster is not fully deployed."; \
-	echo "--> IPFIX: Missing resources will be created only."; \
 	create_if_missing() { \
 		resource_type="$$1"; \
 		resource_name="$$2"; \
@@ -493,6 +440,169 @@ deploy-ipfix: ## Deploy one explicitly requested IPFIX cluster
 			$(KUBECTL) create -f "$$manifest_file"; \
 		fi; \
 	}; \
+	ensure_job() { \
+		job_name="$$1"; \
+		manifest_file="$$2"; \
+		failed="$$($(KUBECTL) get job "$$job_name" \
+			-n "$(IPFIX_NAMESPACE)" \
+			-o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' \
+			2>/dev/null || true)"; \
+		if [ "$$failed" = "True" ]; then \
+			echo "[INFO] Job $$job_name has Failed=True. Deleting it for retry."; \
+			$(KUBECTL) delete job "$$job_name" \
+				-n "$(IPFIX_NAMESPACE)" --wait=true; \
+		fi; \
+		create_if_missing job "$$job_name" "$$manifest_file"; \
+		echo "--> IPFIX: Waiting for Job $$job_name"; \
+		$(KUBECTL) wait \
+			--for=condition=complete \
+			job/"$$job_name" \
+			-n "$(IPFIX_NAMESPACE)" \
+			--timeout="$(IPFIX_JOB_TIMEOUT)"; \
+	}; \
+	resource_exists() { \
+		$(KUBECTL) get "$$1" "$$2" -n "$(IPFIX_NAMESPACE)" >/dev/null 2>&1; \
+	}; \
+	deployment_exists=0; \
+	service_exists=0; \
+	metrics_service_exists=0; \
+	postgres_exporter_secret_exists=0; \
+	postgres_exporter_deployment_exists=0; \
+	postgres_exporter_service_exists=0; \
+	namespace_exists=0; \
+	kafka_configmap_exists=0; \
+	kafka_controller_exists=0; \
+	kafka_broker_exists=0; \
+	kafka_service_exists=0; \
+	postgres_secret_exists=0; \
+	postgres_headless_service_exists=0; \
+	postgres_statefulset_exists=0; \
+	postgres_service_exists=0; \
+	consumer_deployment_exists=0; \
+	$(KUBECTL) get namespace "$(IPFIX_NAMESPACE)" >/dev/null 2>&1 && namespace_exists=1 || true; \
+	resource_exists configmap "$(IPFIX_KAFKA_CONFIGMAP)" && kafka_configmap_exists=1 || true; \
+	resource_exists statefulset "$(IPFIX_KAFKA_CONTROLLER_STATEFULSET)" && kafka_controller_exists=1 || true; \
+	resource_exists statefulset "$(IPFIX_KAFKA_BROKER_STATEFULSET)" && kafka_broker_exists=1 || true; \
+	resource_exists service "$(IPFIX_KAFKA_SERVICE)" && kafka_service_exists=1 || true; \
+	resource_exists secret "$(IPFIX_POSTGRES_SECRET)" && postgres_secret_exists=1 || true; \
+	resource_exists service "$(IPFIX_POSTGRES_HEADLESS_SERVICE)" && postgres_headless_service_exists=1 || true; \
+	resource_exists statefulset "$(IPFIX_POSTGRES_STATEFULSET)" && postgres_statefulset_exists=1 || true; \
+	resource_exists service "$(IPFIX_POSTGRES_SERVICE)" && postgres_service_exists=1 || true; \
+	resource_exists deployment "$(IPFIX_CONSUMER_DEPLOYMENT)" && consumer_deployment_exists=1 || true; \
+	resource_exists deployment "$$deployment_name" && deployment_exists=1 || true; \
+	resource_exists service "$$service_name" && service_exists=1 || true; \
+	resource_exists service "$$metrics_service_name" && metrics_service_exists=1 || true; \
+	resource_exists secret "$(IPFIX_POSTGRES_EXPORTER_SECRET)" && postgres_exporter_secret_exists=1 || true; \
+	resource_exists deployment "$(IPFIX_POSTGRES_EXPORTER_DEPLOYMENT)" && postgres_exporter_deployment_exists=1 || true; \
+	resource_exists service "$(IPFIX_POSTGRES_EXPORTER_SERVICE)" && postgres_exporter_service_exists=1 || true; \
+	dlq_job_complete=0; \
+	topic_job_complete=0; \
+	schema_job_complete=0; \
+	if [ "$$($(KUBECTL) get job "$(IPFIX_DLQ_JOB)" \
+		-n "$(IPFIX_NAMESPACE)" \
+		-o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' \
+		2>/dev/null || true)" = "True" ]; then \
+		dlq_job_complete=1; \
+	fi; \
+	if [ "$$($(KUBECTL) get job "$$topic_job_name" \
+		-n "$(IPFIX_NAMESPACE)" \
+		-o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' \
+		2>/dev/null || true)" = "True" ]; then \
+		topic_job_complete=1; \
+	fi; \
+	if [ "$$($(KUBECTL) get job "$(IPFIX_SCHEMA_JOB)" \
+		-n "$(IPFIX_NAMESPACE)" \
+		-o jsonpath='{.status.conditions[?(@.type=="Complete")].status}' \
+		2>/dev/null || true)" = "True" ]; then \
+		schema_job_complete=1; \
+	fi; \
+	if [ "$$namespace_exists" -eq 1 ] && \
+	   [ "$$kafka_configmap_exists" -eq 1 ] && \
+	   [ "$$kafka_controller_exists" -eq 1 ] && \
+	   [ "$$kafka_broker_exists" -eq 1 ] && \
+	   [ "$$kafka_service_exists" -eq 1 ] && \
+	   [ "$$postgres_secret_exists" -eq 1 ] && \
+	   [ "$$postgres_headless_service_exists" -eq 1 ] && \
+	   [ "$$postgres_statefulset_exists" -eq 1 ] && \
+	   [ "$$postgres_service_exists" -eq 1 ] && \
+	   [ "$$consumer_deployment_exists" -eq 1 ] && \
+	   [ "$$deployment_exists" -eq 1 ] && \
+	   [ "$$service_exists" -eq 1 ] && \
+	   [ "$$metrics_service_exists" -eq 1 ] && \
+	   [ "$$postgres_exporter_secret_exists" -eq 1 ] && \
+	   [ "$$postgres_exporter_deployment_exists" -eq 1 ] && \
+	   [ "$$postgres_exporter_service_exists" -eq 1 ] && \
+	   [ "$$dlq_job_complete" -eq 1 ] && \
+	   [ "$$topic_job_complete" -eq 1 ] && \
+	   [ "$$schema_job_complete" -eq 1 ]; then \
+		echo ""; \
+		echo "============================================================"; \
+		echo " IPFIX: Cluster already deployed"; \
+		echo " Cluster ID: $$cluster_id"; \
+		echo "============================================================"; \
+		echo "[INFO] GoFlow2 Deployment already exists."; \
+		echo "[INFO] GoFlow2 Service already exists."; \
+		echo "[INFO] GoFlow2 metrics Service already exists."; \
+		echo "[INFO] Kafka DLQ topic initialization Job completed."; \
+		echo "[INFO] Cluster Kafka topic initialization Job completed."; \
+		echo "[INFO] PostgreSQL schema initialization Job completed."; \
+		echo "[INFO] PostgreSQL exporter resources already exist."; \
+		echo "--> IPFIX: Verifying existing Kafka, PostgreSQL, consumer and GoFlow2 readiness"; \
+		$(KUBECTL) rollout status statefulset/"$(IPFIX_KAFKA_CONTROLLER_STATEFULSET)" \
+			-n "$(IPFIX_NAMESPACE)" --timeout="$(IPFIX_KAFKA_READY_TIMEOUT)"; \
+		$(KUBECTL) rollout status statefulset/"$(IPFIX_KAFKA_BROKER_STATEFULSET)" \
+			-n "$(IPFIX_NAMESPACE)" --timeout="$(IPFIX_KAFKA_READY_TIMEOUT)"; \
+		$(KUBECTL) exec "$(IPFIX_KAFKA_BROKER_STATEFULSET)-100" \
+			-n "$(IPFIX_NAMESPACE)" -- /opt/kafka/bin/kafka-topics.sh \
+			--bootstrap-server "$(IPFIX_KAFKA_SERVICE).$(IPFIX_NAMESPACE).svc.cluster.local:9092" \
+			--list >/dev/null; \
+		$(KUBECTL) rollout status statefulset/"$(IPFIX_POSTGRES_STATEFULSET)" \
+			-n "$(IPFIX_NAMESPACE)" --timeout="$(IPFIX_POSTGRES_READY_TIMEOUT)"; \
+		$(KUBECTL) rollout status deployment/"$(IPFIX_CONSUMER_DEPLOYMENT)" \
+			-n "$(IPFIX_NAMESPACE)" --timeout="$(IPFIX_DEPLOYMENT_TIMEOUT)"; \
+		$(KUBECTL) rollout status deployment/"$$deployment_name" \
+			-n "$(IPFIX_NAMESPACE)" --timeout="$(IPFIX_DEPLOYMENT_TIMEOUT)"; \
+		if [ -n "$(HTTP_PROXY)" ] && [ -n "$(HTTPS_PROXY)" ]; then \
+			echo "--> IPFIX: Applying proxy settings to PostgreSQL exporter"; \
+			$(MAKE) set-proxy-env \
+				TARGET_DEPLOYMENT="$(IPFIX_NAMESPACE):$(IPFIX_POSTGRES_EXPORTER_DEPLOYMENT)"; \
+		else \
+			echo "[INFO] Proxy settings missing. Skipping proxy configuration."; \
+		fi; \
+		$(KUBECTL) rollout status deployment/"$(IPFIX_POSTGRES_EXPORTER_DEPLOYMENT)" \
+			-n "$(IPFIX_NAMESPACE)" --timeout="$(IPFIX_DEPLOYMENT_TIMEOUT)"; \
+		echo "--> IPFIX: Verifying existing Kafka consumer-group assignment"; \
+		fastpath_assignment_found=0; \
+		fastpath_attempt=1; \
+		while [ "$$fastpath_attempt" -le "$(KAFKA_CONSUMER_ASSIGNMENT_RETRIES)" ]; do \
+			if $(KUBECTL) exec "$(IPFIX_KAFKA_BROKER_STATEFULSET)-100" \
+				-n "$(IPFIX_NAMESPACE)" -- /opt/kafka/bin/kafka-consumer-groups.sh \
+				--bootstrap-server "$(IPFIX_KAFKA_SERVICE).$(IPFIX_NAMESPACE).svc.cluster.local:9092" \
+				--describe --group ipfix-postgres-consumer \
+				| grep -F "ipfix-$$cluster_id" >/dev/null; then \
+				fastpath_assignment_found=1; \
+				break; \
+			fi; \
+			if [ "$$fastpath_attempt" -lt "$(KAFKA_CONSUMER_ASSIGNMENT_RETRIES)" ]; then \
+				echo "[INFO] Waiting for consumer-group assignment for ipfix-$$cluster_id (attempt $$fastpath_attempt/$(KAFKA_CONSUMER_ASSIGNMENT_RETRIES))."; \
+				sleep "$(KAFKA_CONSUMER_ASSIGNMENT_INTERVAL)"; \
+			fi; \
+			fastpath_attempt=$$((fastpath_attempt + 1)); \
+		done; \
+		if [ "$$fastpath_assignment_found" -ne 1 ]; then \
+			echo "[ERROR] Existing Kafka consumer group has no assignment for ipfix-$$cluster_id." >&2; \
+			exit 1; \
+		fi; \
+		$(MAKE) configure-ipfix-keda; \
+		$(KUBECTL) apply -f "$(IPFIX_POSTGRES_EXPORTER_SERVICEMONITOR_MANIFEST)"; \
+		$(KUBECTL) apply -f "$(IPFIX_GOFLOW_METRICS_SERVICEMONITOR_MANIFEST)"; \
+		$(KUBECTL) apply -f "$(IPFIX_DIR)/grafana/ipfix-pipeline-monitoring-grafanadashboard.yaml"; \
+		echo "[INFO] Existing IPFIX workloads were not redeployed."; \
+		exit 0; \
+	fi; \
+	echo ""; \
+	echo "--> IPFIX: Cluster is not fully deployed."; \
+	echo "--> IPFIX: Missing resources will be created only."; \
 	echo ""; \
 	echo "============================================================"; \
 	echo " IPFIX: Checking shared infrastructure"; \
@@ -537,26 +647,12 @@ deploy-ipfix: ## Deploy one explicitly requested IPFIX cluster
 	echo "============================================================"; \
 	echo " IPFIX: Initializing Kafka topics"; \
 	echo "============================================================"; \
-	create_if_missing job "$(IPFIX_DLQ_JOB)" \
+	echo "--> IPFIX: Initializing shared DLQ topic"; \
+	ensure_job "$(IPFIX_DLQ_JOB)" \
 		"$(IPFIX_DIR)/kafka/topic-ipfix-dlq.yaml"; \
-	echo "--> IPFIX: Waiting for Kafka DLQ topic initialization"; \
-	$(KUBECTL) wait \
-		--for=condition=complete \
-		job/"$(IPFIX_DLQ_JOB)" \
-		-n "$(IPFIX_NAMESPACE)" \
-		--timeout="$(IPFIX_JOB_TIMEOUT)"; \
-	if [ "$$topic_job_exists" -eq 1 ]; then \
-		echo "[INFO] Kafka topic Job $$topic_job_name already exists. Skipping."; \
-	else \
-		echo "--> IPFIX: Creating Kafka topic for cluster $$cluster_id"; \
-		$(KUBECTL) create -f "$$topic_file"; \
-	fi; \
-	echo "--> IPFIX: Waiting for cluster Kafka topic initialization"; \
-	$(KUBECTL) wait \
-		--for=condition=complete \
-		job/"$$topic_job_name" \
-		-n "$(IPFIX_NAMESPACE)" \
-		--timeout="$(IPFIX_JOB_TIMEOUT)"; \
+	echo ""; \
+	echo "--> IPFIX: Initializing topic for cluster $$cluster_id"; \
+	ensure_job "$$topic_job_name" "$$topic_file"; \
 	echo ""; \
 	echo "============================================================"; \
 	echo " IPFIX: Deploying PostgreSQL"; \
@@ -572,29 +668,10 @@ deploy-ipfix: ## Deploy one explicitly requested IPFIX cluster
 		statefulset/"$(IPFIX_POSTGRES_STATEFULSET)" \
 		-n "$(IPFIX_NAMESPACE)" \
 		--timeout="$(IPFIX_POSTGRES_READY_TIMEOUT)"; \
-	# The schema Job reads this Secret to initialize the postgres_exporter role. \
-	# Create the Secret before creating the schema Job; the exporter Deployment \
-	# itself remains deployed after schema initialization. \
 	create_if_missing secret "$(IPFIX_POSTGRES_EXPORTER_SECRET)" \
 		"$(IPFIX_DIR)/postgres/postgres-exporter-secret.yaml"; \
-	# A previously failed one-shot Job must be recreated; otherwise \
-	# create_if_missing would keep the failed Job and every retry would fail. \
-	if [ "$$($(KUBECTL) get job "$(IPFIX_SCHEMA_JOB)" \
-		-n "$(IPFIX_NAMESPACE)" \
-		-o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' \
-		2>/dev/null || true)" = "True" ]; then \
-		echo "[INFO] Removing previously failed schema Job $(IPFIX_SCHEMA_JOB)"; \
-		$(KUBECTL) delete job "$(IPFIX_SCHEMA_JOB)" \
-			-n "$(IPFIX_NAMESPACE)" --wait=true; \
-	fi; \
-	create_if_missing job "$(IPFIX_SCHEMA_JOB)" \
+	ensure_job "$(IPFIX_SCHEMA_JOB)" \
 		"$(IPFIX_DIR)/postgres/postgres-schema.yaml"; \
-	echo "--> IPFIX: Waiting for PostgreSQL schema Job"; \
-	$(KUBECTL) wait \
-		--for=condition=complete \
-		job/"$(IPFIX_SCHEMA_JOB)" \
-		-n "$(IPFIX_NAMESPACE)" \
-		--timeout="$(IPFIX_JOB_TIMEOUT)"; \
 	echo ""; \
 	echo "============================================================"; \
 	echo " IPFIX: Deploying PostgreSQL exporter"; \
@@ -629,15 +706,28 @@ deploy-ipfix: ## Deploy one explicitly requested IPFIX cluster
 		-n "$(IPFIX_NAMESPACE)" \
 		--timeout="$(IPFIX_DEPLOYMENT_TIMEOUT)"; \
 	echo "--> IPFIX: Verifying Kafka consumer-group assignment"; \
-	if ! $(KUBECTL) exec \
-		"$(IPFIX_KAFKA_BROKER_STATEFULSET)-100" \
-		-n "$(IPFIX_NAMESPACE)" -- \
-		/opt/kafka/bin/kafka-consumer-groups.sh \
-		--bootstrap-server "$(IPFIX_KAFKA_SERVICE).$(IPFIX_NAMESPACE).svc.cluster.local:9092" \
-		--describe \
-		--group ipfix-postgres-consumer \
-		| grep -F "ipfix-$$cluster_id" >/dev/null; then \
-		echo "[ERROR] Kafka consumer group has not reported an assignment for topic ipfix-$$cluster_id." >&2; \
+	assignment_found=0; \
+	attempt=1; \
+	while [ "$$attempt" -le "$(KAFKA_CONSUMER_ASSIGNMENT_RETRIES)" ]; do \
+		if $(KUBECTL) exec \
+			"$(IPFIX_KAFKA_BROKER_STATEFULSET)-100" \
+			-n "$(IPFIX_NAMESPACE)" -- \
+			/opt/kafka/bin/kafka-consumer-groups.sh \
+			--bootstrap-server "$(IPFIX_KAFKA_SERVICE).$(IPFIX_NAMESPACE).svc.cluster.local:9092" \
+			--describe \
+			--group ipfix-postgres-consumer \
+			| grep -F "ipfix-$$cluster_id" >/dev/null; then \
+			assignment_found=1; \
+			break; \
+		fi; \
+		if [ "$$attempt" -lt "$(KAFKA_CONSUMER_ASSIGNMENT_RETRIES)" ]; then \
+			echo "[INFO] Consumer group has not reported ipfix-$$cluster_id yet. Retry $$attempt/$(KAFKA_CONSUMER_ASSIGNMENT_RETRIES)."; \
+			sleep "$(KAFKA_CONSUMER_ASSIGNMENT_INTERVAL)"; \
+		fi; \
+		attempt=$$((attempt + 1)); \
+	done; \
+	if [ "$$assignment_found" -ne 1 ]; then \
+		echo "[ERROR] Kafka consumer group has not reported an assignment for topic ipfix-$$cluster_id after $(KAFKA_CONSUMER_ASSIGNMENT_RETRIES) attempts." >&2; \
 		echo "[ERROR] KEDA ScaledObject will not be applied."; \
 		exit 1; \
 	fi; \
