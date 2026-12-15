@@ -7,8 +7,7 @@
 # Usage:
 #   make verify-recipe-bng
 #   make verify-recipe-dia
-#   make verify-recipe-cgnat
-#   make verify-recipe NOK_RECIPE=cgnat NOK_RECIPE_VERIFY_LEVEL=full
+#   make verify-recipe NOK_RECIPE=bng NOK_RECIPE_VERIFY_LEVEL=full
 #
 # Optional pre-publish check (not wired to push-*-manifests — run explicitly when desired):
 #   NOK_VERIFY_BEFORE_PUBLISH=yes make verify-before-publish-bng
@@ -22,30 +21,27 @@ PORTAL_HOST ?= portal.nok.local
 INGRESS_LOCAL_PORT ?= 8080
 RECIPE_POD_WAIT_TIMEOUT ?= 5m
 
-RECIPE_NS = $(if $(filter bng,$(NOK_RECIPE)),nok-bng,$(if $(filter dia,$(NOK_RECIPE)),nok-dia,$(if $(filter cgnat,$(NOK_RECIPE)),nok-cgnat,)))
-RECIPE_LABEL = $(if $(filter bng,$(NOK_RECIPE)),BNG,$(if $(filter dia,$(NOK_RECIPE)),DIA,$(if $(filter cgnat,$(NOK_RECIPE)),CG-NAT,)))
-FLUX_RECIPE_KUST_PREFIX = $(if $(filter bng,$(NOK_RECIPE)),bng-,$(if $(filter dia,$(NOK_RECIPE)),$(FLUX_DIA_KUST_PREFIX),$(if $(filter cgnat,$(NOK_RECIPE)),cgnat-,)))
-RECIPE_MANIFESTS_DIR = $(if $(filter bng,$(NOK_RECIPE)),$(BNG_MANIFESTS_DIR),$(if $(filter dia,$(NOK_RECIPE)),$(DIA_MANIFESTS_DIR),$(if $(filter cgnat,$(NOK_RECIPE)),$(CGNAT_MANIFESTS_DIR),)))
+RECIPE_NS = $(if $(filter bng,$(NOK_RECIPE)),nok-bng,$(if $(filter dia,$(NOK_RECIPE)),nok-dia,))
+RECIPE_LABEL = $(if $(filter bng,$(NOK_RECIPE)),BNG,$(if $(filter dia,$(NOK_RECIPE)),DIA,))
+FLUX_RECIPE_KUST_PREFIX = $(if $(filter bng,$(NOK_RECIPE)),bng-,$(if $(filter dia,$(NOK_RECIPE)),$(FLUX_DIA_KUST_PREFIX),))
+RECIPE_MANIFESTS_DIR = $(if $(filter bng,$(NOK_RECIPE)),$(BNG_MANIFESTS_DIR),$(if $(filter dia,$(NOK_RECIPE)),$(DIA_MANIFESTS_DIR),))
 
 .PHONY: help-recipe-verify
 help-recipe-verify: ## List per-recipe verification targets
 	@grep -E '^[a-zA-Z0-9_.-]+:.*?## .*$$' make/recipe-verify.mk | sort \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-35s\033[0m %s\n", $$1, $$2}'
 
-.PHONY: verify-recipe-bng verify-recipe-dia verify-recipe-cgnat verify-recipe verify-recipe-name-check
+.PHONY: verify-recipe-bng verify-recipe-dia verify-recipe verify-recipe-name-check
 verify-recipe-bng: ## Run install-level checks for the BNG recipe (set NOK_RECIPE_VERIFY_LEVEL=full for metrics)
 	@$(MAKE) verify-recipe NOK_RECIPE=bng
 
 verify-recipe-dia: ## Run install-level checks for the DIA recipe (set NOK_RECIPE_VERIFY_LEVEL=full for metrics)
 	@$(MAKE) verify-recipe NOK_RECIPE=dia
 
-verify-recipe-cgnat: ## Run install-level checks for the CG-NAT recipe (set NOK_RECIPE_VERIFY_LEVEL=full for metrics)
-	@$(MAKE) verify-recipe NOK_RECIPE=cgnat
-
 verify-recipe-name-check:
 	@case "$(NOK_RECIPE)" in \
-		bng|dia|cgnat) ;; \
-		*) echo "Error: NOK_RECIPE must be bng, dia, or cgnat (got '$(NOK_RECIPE)')" >&2; exit 1 ;; \
+		bng|dia) ;; \
+		*) echo "Error: NOK_RECIPE must be bng or dia (got '$(NOK_RECIPE)')" >&2; exit 1 ;; \
 	esac
 
 .PHONY: verify-recipe-level-check
@@ -55,8 +51,8 @@ verify-recipe-level-check: ## Validate NOK_RECIPE_VERIFY_LEVEL (install or full)
 		*) echo "Error: NOK_RECIPE_VERIFY_LEVEL must be install or full (got '$(NOK_RECIPE_VERIFY_LEVEL)')" >&2; exit 1 ;; \
 	esac
 
-verify-recipe: verify-recipe-name-check verify-recipe-level-check check-tools ## Verify recipe health (NOK_RECIPE=bng|dia|cgnat, NOK_RECIPE_VERIFY_LEVEL=install|full)
-	@test -n "$(RECIPE_NS)" || { echo "Error: NOK_RECIPE must be bng, dia, or cgnat (got '$(NOK_RECIPE)')" >&2; exit 1; }
+verify-recipe: verify-recipe-name-check verify-recipe-level-check check-tools ## Verify recipe health (NOK_RECIPE=bng|dia, NOK_RECIPE_VERIFY_LEVEL=install|full)
+	@test -n "$(RECIPE_NS)" || { echo "Error: NOK_RECIPE must be bng or dia (got '$(NOK_RECIPE)')" >&2; exit 1; }
 	@echo "--> RECIPE [$(RECIPE_LABEL)]: Starting $(NOK_RECIPE_VERIFY_LEVEL)-level verification in namespace '$(RECIPE_NS)'"
 	@$(MAKE) verify-recipe-controller
 	@$(MAKE) verify-recipe-pods NOK_RECIPE=$(NOK_RECIPE)
@@ -245,7 +241,7 @@ verify-recipe-metrics: verify-recipe-name-check $(KUBECTL) ## Verify Prometheus 
 	echo "[PASS] Prometheus reports $$SAMPLE_COUNT gNMIc metric series"
 
 # Gate manifest publishing on recipe health (surface broken recipes before publish)
-.PHONY: verify-before-publish-bng verify-before-publish-dia verify-before-publish-cgnat
+.PHONY: verify-before-publish-bng verify-before-publish-dia
 verify-before-publish-bng:
 	@if [ "$(NOK_VERIFY_BEFORE_PUBLISH)" = "yes" ]; then \
 		$(MAKE) verify-recipe NOK_RECIPE=bng NOK_RECIPE_VERIFY_LEVEL=install; \
@@ -258,11 +254,4 @@ verify-before-publish-dia:
 		$(MAKE) verify-recipe NOK_RECIPE=dia NOK_RECIPE_VERIFY_LEVEL=install; \
 	else \
 		echo "--> RECIPE [DIA]: Pre-publish verification skipped (set NOK_VERIFY_BEFORE_PUBLISH=yes to enable)"; \
-	fi
-
-verify-before-publish-cgnat:
-	@if [ "$(NOK_VERIFY_BEFORE_PUBLISH)" = "yes" ]; then \
-		$(MAKE) verify-recipe NOK_RECIPE=cgnat NOK_RECIPE_VERIFY_LEVEL=install; \
-	else \
-		echo "--> RECIPE [CG-NAT]: Pre-publish verification skipped (set NOK_VERIFY_BEFORE_PUBLISH=yes to enable)"; \
 	fi
