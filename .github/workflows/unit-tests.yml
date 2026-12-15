@@ -40,7 +40,7 @@ jobs:
           echo "1a95960dddd426321354d58d2beac457717f7c49a9ec0806749a5a9e400eb45e  yq" | sha256sum -c -
           sudo install -m 0755 yq /usr/local/bin/yq
 
-      - name: Validate BNG, DIA, and CG-NAT kpt packages
+      - name: Validate BNG and DIA kpt packages
         working-directory: kpt
         run: |
           if [ -f Makefile ] && grep -q '^test:' Makefile; then
