@@ -28,7 +28,7 @@ IPFIX_CONTAINERLAB_NAT ?= NO
 IPFIX_CONTAINERLAB_SOURCE_CIDR ?= 172.21.20.0/24
 
 IPFIX_REPO_URL ?= https://github.com/CSPDevLabs/ipfix-consumer.git
-IPFIX_DIR ?= $(BASE)/nok-kpt/nok-ipfix
+IPFIX_DIR ?= $(NOK_KPT_DIR)/nok-ipfix
 IPFIX_NAMESPACE ?= nok-ipfix
 
 IPFIX_CONFIG_FILE ?= $(IPFIX_DIR)/clusters.conf
