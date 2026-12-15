@@ -445,6 +445,24 @@ The current IPFIX playground supports the **BNG network stack only**.
 
 Ensure that the NetOpsKube base environment and BNG stack are deployed and operational.
 
+Before deployment, set the following variable in make/ipfix.mk:
+
+```bash
+IPFIX_ENABLED ?= YES
+```
+
+#### Containerlab IPTABLES Configuration (Optional)
+
+When using Containerlab, source NAT on the Ubuntu host may modify the original IP addresses of router IPFIX packets. To preserve the original router source addresses, set the following variable in make/ipfix.mk:
+
+```bash
+IPFIX_CONTAINERLAB_NAT ?= YES
+```
+
+This enables the automatic IPTABLES source-NAT exemption, placing the required ACCEPT rule at the beginning of the host's NAT POSTROUTING chain.
+
+**Note:** This configuration is only required for Containerlab environments. Physical routers sending IPFIX exports do not require this host IPTABLES exemption.
+
 ### Deployment Workflow
 
 For a fresh playground setup, execute the following steps from the NetOpsKube repository root.
@@ -461,8 +479,8 @@ make try-nok-bng
 Update `nok-ipfix/clusters.conf` with the cluster details:
 
 ```text
-# cluster_id|load_balancer_ip|kafka_partitions
-bng-1|172.18.0.104|3
+# cluster_id|load_balancer_ip|kafka_partitions|ipfix_port
+bng-1|172.18.0.104|3|4739
 ```
 
 Note: Here, bng-1 is just an example. You may set different cluster ids.

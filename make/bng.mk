@@ -47,7 +47,9 @@ BNG_IPFIX_GRAFANA_PUSH_SCRIPT ?= $(BASE)/scripts/push-ipfix-grafana-dashboard.sh
 
 BNG_IPFIX_SDCIO_CONFIG_FILES ?= \
 	sdcio-config-bng1-ipfix.yaml \
-	sdcio-config-bng2-ipfix.yaml
+	sdcio-config-bng2-ipfix.yaml \
+	sdcio-config-agg-ipfix.yaml \
+	sdcio-config-core-ipfix.yaml
 BNG_IPFIX_SDCIO_PUSH_SCRIPT ?= $(BASE)/scripts/push-ipfix-sdcio-config.sh
 BNG_IPFIX_SDCIO_REPO ?= nok-bng-resources
 BNG_IPFIX_SDCIO_REPO_OWNER ?= nok

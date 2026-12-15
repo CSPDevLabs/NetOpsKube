@@ -22,6 +22,11 @@
 
 IPFIX_ENABLED ?= NO
 
+# Optional source-NAT exemption for Containerlab-based router labs.
+# Disabled by default; physical routers normally do not need this rule.
+IPFIX_CONTAINERLAB_NAT ?= NO
+IPFIX_CONTAINERLAB_SOURCE_CIDR ?= 172.21.20.0/24
+
 IPFIX_REPO_URL ?= https://github.com/CSPDevLabs/ipfix-consumer.git
 IPFIX_DIR ?= $(BASE)/nok-kpt/nok-ipfix
 IPFIX_NAMESPACE ?= nok-ipfix
@@ -30,12 +35,10 @@ IPFIX_CONFIG_FILE ?= $(IPFIX_DIR)/clusters.conf
 IPFIX_GENERATOR_SCRIPT ?= $(IPFIX_DIR)/scripts/generate-ipfix-manifests.sh
 IPFIX_TEST_SCRIPT ?= $(IPFIX_DIR)/tests/run-integration-tests.sh
 
-IPFIX_KAFKA_READY_TIMEOUT ?= 180s
+IPFIX_KAFKA_READY_TIMEOUT ?= 300s
 IPFIX_POSTGRES_READY_TIMEOUT ?= 180s
 IPFIX_JOB_TIMEOUT ?= 180s
 IPFIX_DEPLOYMENT_TIMEOUT ?= 300s
-
-# Shared resource names
 
 # Kafka KRaft configuration
 IPFIX_KAFKA_CONFIGMAP ?= kafka-config
@@ -232,6 +235,97 @@ configure-ipfix-keda: ## Apply IPFIX KEDA ScaledObject and ServiceMonitor
 	$(KUBECTL) apply -f "$(IPFIX_KEDA_SERVICEMONITOR_MANIFEST)"; \
 	echo "--> IPFIX: KEDA configuration completed"
 
+
+# ----------------------------------------------------------------------------
+# Optional Containerlab source-NAT exemption
+# ----------------------------------------------------------------------------
+
+.PHONY: configure-ipfix-containerlab-nat
+
+configure-ipfix-containerlab-nat: ## Ensure the Containerlab IPFIX NAT exemption is first in POSTROUTING
+	@set -eu; \
+	if [ "$(IPFIX_CONTAINERLAB_NAT)" != "YES" ]; then \
+		echo "[INFO] Containerlab NAT configuration is disabled. Set IPFIX_CONTAINERLAB_NAT=YES to enable."; \
+		exit 0; \
+	fi; \
+	cluster_id="$(CLUSTER_ID)"; \
+	if [ -z "$$cluster_id" ]; then \
+		echo "[ERROR] CLUSTER_ID is mandatory for Containerlab NAT configuration." >&2; \
+		exit 1; \
+	fi; \
+	if [ ! -f "$(IPFIX_CONFIG_FILE)" ] || [ ! -r "$(IPFIX_CONFIG_FILE)" ]; then \
+		echo "[ERROR] Configuration file missing or unreadable: $(IPFIX_CONFIG_FILE)" >&2; \
+		exit 1; \
+	fi; \
+	cluster_values="$$(awk -F'|' -v id="$$cluster_id" ' \
+		function trim(s) { \
+			gsub(/^[[:space:]]+|[[:space:]]+$$/, "", s); \
+			return s; \
+		} \
+		{ \
+			sub(/\r$$/, ""); \
+			if (trim($$0) == "" || trim($$0) ~ /^#/) next; \
+			if (trim($$1) == id) { \
+				if (NF != 4) { invalid = 1; next; } \
+				count++; \
+				ip = trim($$2); \
+				port = trim($$4); \
+				if (ip !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$$/ || \
+				    port !~ /^[1-9][0-9]*$$/ || length(port) > 5 || port + 0 > 65535) { \
+					invalid = 1; \
+					next; \
+				} \
+				octet_count = split(ip, octets, /\./); \
+				if (octet_count != 4) { invalid = 1; next; } \
+				for (j = 1; j <= 4; j++) { \
+					if (octets[j] !~ /^(0|[1-9][0-9]*)$$/ || octets[j] + 0 > 255) invalid = 1; \
+				} \
+				if (octets[1] + 0 < 1 || octets[1] + 0 > 223 || \
+				    octets[1] + 0 == 127 || \
+				    (octets[1] + 0 == 169 && octets[2] + 0 == 254) || \
+				    ip == "255.255.255.255") invalid = 1; \
+			} \
+		} \
+		END { \
+			if (invalid || count != 1) exit 1; \
+			print ip "|" port; \
+		} \
+	' "$(IPFIX_CONFIG_FILE)")" || { \
+		echo "[ERROR] Expected exactly one four-field configuration row for cluster '$$cluster_id' in clusters.conf." >&2; \
+		exit 1; \
+	}; \
+	load_balancer_ip="$${cluster_values%%|*}"; \
+	ipfix_port="$${cluster_values#*|}"; \
+	if [ -z "$$load_balancer_ip" ] || [ -z "$$ipfix_port" ]; then \
+		echo "[ERROR] Missing LoadBalancer IP or IPFIX port for cluster '$$cluster_id'." >&2; \
+		exit 1; \
+	fi; \
+	if ! command -v sudo >/dev/null 2>&1; then \
+		echo "[ERROR] sudo is required to configure the host iptables rule." >&2; \
+		exit 1; \
+	fi; \
+	echo ""; \
+	echo "============================================================"; \
+	echo " IPFIX: Configuring Containerlab source-NAT exemption"; \
+	echo "============================================================"; \
+	echo "--> IPFIX: Cluster: $$cluster_id"; \
+	echo "--> IPFIX: Destination: $$load_balancer_ip/32 UDP/$$ipfix_port"; \
+	echo "--> IPFIX: Source subnet: $(IPFIX_CONTAINERLAB_SOURCE_CIDR)"; \
+	first_rule="$$(sudo iptables -w -t nat -S POSTROUTING | sed -n '2p')"; \
+	expected_rule="-A POSTROUTING -s $(IPFIX_CONTAINERLAB_SOURCE_CIDR) -d $$load_balancer_ip/32 -p udp -m udp --dport $$ipfix_port -j ACCEPT"; \
+	if [ "$$first_rule" = "$$expected_rule" ]; then \
+		echo "[SUCCESS] Exact IPFIX NAT exemption is already at POSTROUTING position 1. No changes made."; \
+	else \
+		echo "--> IPFIX: Ensuring exemption is at POSTROUTING position 1."; \
+		sudo iptables -w -t nat -I POSTROUTING 1 \
+			-s "$(IPFIX_CONTAINERLAB_SOURCE_CIDR)" \
+			-d "$$load_balancer_ip/32" \
+			-p udp --dport "$$ipfix_port" \
+			-j ACCEPT; \
+		echo "[SUCCESS] Containerlab NAT exemption inserted at POSTROUTING position 1."; \
+	fi
+
+
 # ----------------------------------------------------------------------------
 # Main Deployment
 # ----------------------------------------------------------------------------
@@ -240,11 +334,19 @@ configure-ipfix-keda: ## Apply IPFIX KEDA ScaledObject and ServiceMonitor
 
 deploy-ipfix: ## Deploy one explicitly requested IPFIX cluster
 	@set -eu; \
+	if [ "$(IPFIX_ENABLED)" != "YES" ]; then \
+		echo "[ERROR] IPFIX deployment is disabled. Set IPFIX_ENABLED=YES to enable."; \
+		exit 1; \
+	fi; \
 	echo ""; \
 	echo "============================================================"; \
 	echo " IPFIX: Cluster-specific deployment"; \
 	echo "============================================================"; \
 	cluster_id="$(CLUSTER_ID)"; \
+	case "$(IPFIX_CONTAINERLAB_NAT)" in \
+		YES|NO) ;; \
+		*) echo "[ERROR] IPFIX_CONTAINERLAB_NAT must be YES or NO." >&2; exit 1 ;; \
+	esac; \
 	if [ -z "$$cluster_id" ]; then \
 		echo "[ERROR] CLUSTER_ID is mandatory."; \
 		echo ""; \
@@ -272,7 +374,7 @@ deploy-ipfix: ## Deploy one explicitly requested IPFIX cluster
 		{ \
 			sub(/\r$$/, ""); \
 			if (trim($$0) == "" || trim($$0) ~ /^#/) next; \
-			if (NF == 3 && trim($$1) == id) found = 1; \
+			if (NF == 4 && trim($$1) == id) found = 1; \
 		} \
 		END { exit !found } \
 	' "$(IPFIX_CONFIG_FILE)"; then \
@@ -281,6 +383,11 @@ deploy-ipfix: ## Deploy one explicitly requested IPFIX cluster
 		exit 1; \
 	fi; \
 	echo "--> IPFIX: Cluster found in clusters.conf"; \
+	if [ "$(IPFIX_CONTAINERLAB_NAT)" = "YES" ]; then \
+		$(MAKE) configure-ipfix-containerlab-nat CLUSTER_ID="$$cluster_id"; \
+	else \
+		echo "[INFO] Containerlab NAT configuration is disabled. Skipping host iptables changes."; \
+	fi; \
 	$(MAKE) generate-ipfix-manifests; \
 	$(MAKE) check-ipfix-prerequisites; \
 	$(MAKE) install-ipfix-keda; \
