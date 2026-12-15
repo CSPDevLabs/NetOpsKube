@@ -112,8 +112,7 @@ flux-create-cgnat-source: ## Create the Flux GitRepository source for CG-NAT (af
 		  --branch=$(FLUX_GIT_BRANCH) \
 		  --secret-ref=$(FLUX_CGNAT_SECRET) \
 		  --interval=1m \
-		  --namespace=flux-system \
-		  --wait=false; \
+		  --namespace=flux-system; \
 	else \
 		echo "GitRepository source $(FLUX_CGNAT_REPO) already exists."; \
 	fi

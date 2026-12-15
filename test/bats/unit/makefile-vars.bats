@@ -45,6 +45,15 @@ load '../../helpers/common.bash'
   [[ "$output" == *"stage-cgnat-manifests"* || "$output" == *"stage-recipe-manifests.sh"* ]]
 }
 
+# bats test_tags=req:RCP-01
+@test "CG-NAT Flux source creation does not pass unsupported wait flag" {
+  run make -C "$NETOPSKUBE_ROOT" -n flux-create-cgnat-source
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"create source git"* ]]
+  [[ "$output" != *"--wait=false"* ]]
+  [[ "$output" != *"--wait"* ]]
+}
+
 # bats test_tags=req:TOOL-01
 @test "check-tools includes the pinned Bats executable" {
   [ "$(make_var BATS_VERSION)" = "1.11.1" ]
