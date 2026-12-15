@@ -428,6 +428,122 @@ A default user is automatically created when the `netopskube` Keycloak realm is 
 
 <details>
 
+<summary><strong>Deploy and Integrate IPFIX with Network Stacks</strong></summary>
+
+NetOpsKube provides Makefile-based automation to deploy a shared IPFIX flow-monitoring platform and integrate individual network stacks with it.
+
+The deployment is divided into two stages:
+
+1. **Base Infrastructure:** Deploy shared GoFlow2 collectors, Apache Kafka, PostgreSQL, and the Python consumer.
+2. **Network Stack Integration:** Configure network devices for IPFIX export and publish stack-specific monitoring resources.
+
+This approach allows multiple network clusters to share the same IPFIX backend without deploying separate Kafka, PostgreSQL, or consumer instances.
+
+### Prerequisites
+
+The current IPFIX playground supports the **BNG network stack only**.
+
+Ensure that the NetOpsKube base environment and BNG stack are deployed and operational.
+
+Before deployment, set the following variable in make/ipfix.mk:
+
+```bash
+IPFIX_ENABLED ?= YES
+```
+
+#### Containerlab IPTABLES Configuration (Optional)
+
+When using Containerlab, source NAT on the Ubuntu host may modify the original IP addresses of router IPFIX packets. To preserve the original router source addresses, set the following variable in make/ipfix.mk:
+
+```bash
+IPFIX_CONTAINERLAB_NAT ?= YES
+```
+
+This enables the automatic IPTABLES source-NAT exemption, placing the required ACCEPT rule at the beginning of the host's NAT POSTROUTING chain.
+
+**Note:** This configuration is only required for Containerlab environments. Physical routers sending IPFIX exports do not require this host IPTABLES exemption.
+
+### Deployment Workflow
+
+For a fresh playground setup, execute the following steps from the NetOpsKube repository root.
+
+**1. Prepare the environment**
+
+```bash
+make try-nok
+make try-nok-bng
+```
+
+**2. Configure network clusters**
+
+Update `nok-ipfix/clusters.conf` with the cluster details:
+
+```text
+# cluster_id|load_balancer_ip|kafka_partitions|ipfix_port
+bng-1|172.18.0.104|3|4739
+```
+
+Note: Here, bng-1 is just an example. You may set different cluster ids.
+
+**3. Deploy the shared IPFIX infrastructure**
+
+```bash
+make deploy-ipfix CLUSTER_ID=bng-1
+```
+
+This deploys the GoFlow2 collector, Kafka, cluster-specific IPFIX topics, PostgreSQL, and Python consumer. The target also generates manifests, validates prerequisites, applies resources, and verifies workload rollouts.
+
+**4. Integrate BNG**
+
+```bash
+make configure-ipfix-bng
+```
+
+This publishes the BNG-specific SDCIO configuration, PostgreSQL datasource, and Grafana dashboard resources to their respective GitOps repositories and applies the required dashboard resources.
+
+### IPFIX Integration Architecture
+
+The flow-monitoring pipeline operates as follows:
+
+| Component | Responsibility |
+|---|---|
+| SDCIO | Configures IPFIX export on BNG devices. |
+| GoFlow2 | Receives IPFIX exports and converts them into structured flow events. |
+| Apache Kafka | Streams and buffers events in cluster-specific topics. |
+| Python Consumer | Discovers IPFIX topics, processes events, and stores flow records. |
+| PostgreSQL | Stores processed flow data. |
+| Grafana | Visualizes flow analytics using the PostgreSQL datasource. |
+
+The infrastructure is shared across network clusters, while device configurations and monitoring resources remain stack-specific.
+
+### Adding Additional Network Clusters
+
+Additional clusters can be onboarded without deploying another Kafka broker, PostgreSQL instance, or Python consumer.
+
+1. Add the cluster details to `clusters.conf`.
+2. Assign a unique cluster ID and GoFlow2 LoadBalancer IP.
+3. Deploy the cluster-specific resources.
+
+For example:
+
+```bash
+make deploy-ipfix CLUSTER_ID=cluster-2
+```
+
+The Python consumer automatically discovers Kafka topics following the `ipfix-` naming convention. No hardcoded cluster mappings or consumer code changes are required when adding new topics.
+
+**Note:** The shared architecture supports multiple network clusters, but the current automated network-stack integration workflow is available for BNG only. Other network stacks will require their respective integration targets.
+
+### Related Repository
+
+[IPFIX Consumer Repository](https://github.com/CSPDevLabs/ipfix-consumer)
+
+</details>
+
+---
+
+<details>
+
 <summary><strong>Deploy options (SDCIO, tuning, Grafana)</strong></summary>
 
 Optional components and observability tuning are controlled via Makefile variables. See [docs/DEPLOY-OPTIONS.md](docs/DEPLOY-OPTIONS.md).
