@@ -33,6 +33,18 @@ load '../../helpers/common.bash'
   [ "$(make_var KIND_LB_POOL_END)" = "120" ]
 }
 
+# bats test_tags=req:RCP-01
+@test "CG-NAT package install and manifest staging do not require NetOpsKube overlays" {
+  run make -C "$NETOPSKUBE_ROOT" -n install-cgnat-pkg
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"apply-kpt-overlays"* ]]
+  [[ "$output" == *"configure-sdcio-kpt"* ]]
+
+  run make -C "$NETOPSKUBE_ROOT" -n stage-cgnat-manifests
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"stage-cgnat-manifests"* || "$output" == *"stage-recipe-manifests.sh"* ]]
+}
+
 # bats test_tags=req:TOOL-01
 @test "check-tools includes the pinned Bats executable" {
   [ "$(make_var BATS_VERSION)" = "1.11.1" ]
