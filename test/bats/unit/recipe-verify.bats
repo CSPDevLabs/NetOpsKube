@@ -8,6 +8,7 @@ load '../../helpers/common.bash'
   [ "$status" -eq 0 ]
   [[ "$output" == *"verify-recipe-bng"* ]]
   [[ "$output" == *"verify-recipe-dia"* ]]
+  [[ "$output" == *"verify-recipe-cgnat"* ]]
   [[ "$output" == *"verify-recipe-pods"* ]]
   [[ "$output" == *"verify-recipe-metrics"* ]]
   [[ "$output" == *"verify-recipe-controller"* ]]
@@ -18,7 +19,7 @@ load '../../helpers/common.bash'
 @test "verify-recipe fails for unknown recipe name" {
   run make -C "$NETOPSKUBE_ROOT" verify-recipe NOK_RECIPE=unknown 2>&1
   [ "$status" -ne 0 ]
-  [[ "$output" == *"NOK_RECIPE must be bng or dia"* ]]
+  [[ "$output" == *"NOK_RECIPE must be bng, dia, or cgnat"* ]]
 }
 
 # bats test_tags=req:RCP-01
