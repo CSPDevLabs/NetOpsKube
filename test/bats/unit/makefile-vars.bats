@@ -59,6 +59,8 @@ load '../../helpers/common.bash'
   run make -C "$NETOPSKUBE_ROOT" -n try-nok-cgnat KEYCLOAK_ENABLED=NO
   [ "$status" -eq 0 ]
   [[ "$output" != *"No rule to make target 'annotate-auth-ingress-gitea'"* ]]
+  run grep -F "try-nok-cgnat: install-cgnat-pkg gitops-cgnat-kustomization portal-enable-cgnat" "$NETOPSKUBE_ROOT/make/cgnat.mk"
+  [ "$status" -eq 0 ]
   run grep -F "annotate-auth-ingress-gitea" "$NETOPSKUBE_ROOT/make/cgnat.mk"
   [ "$status" -ne 0 ]
 }
